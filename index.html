@@ -83,9 +83,26 @@ function beep(freq, dur, type, vol){
 const stars = [];
 for (let i = 0; i < 80; i++) stars.push({ x: Math.random(), y: Math.random(),
   r: Math.random() * 1.5 + 0.4, p: Math.random() * 6.28, d: Math.random() * 0.6 + 0.2 });
-const floaters = [];
-for (let i = 0; i < 7; i++) floaters.push({ y: 0.08 + i * 0.12, w: 50 + Math.random() * 70,
-  h: 16 + Math.random() * 14, sp: 6 + Math.random() * 10, off: Math.random() * 600, a: 0.05 + Math.random() * 0.05 });
+const bokeh = [];
+for (let i = 0; i < 12; i++) bokeh.push({ x: Math.random(), y: Math.random(), r: 26 + Math.random() * 60,
+  sp: 3 + Math.random() * 6, p: Math.random() * 6.28, hue: 170 + Math.random() * 90, a: 0.05 + Math.random() * 0.05 });
+const clouds = [];
+for (let i = 0; i < 6; i++) clouds.push({ y: 0.08 + i * 0.13, s: 0.7 + Math.random() * 0.9,
+  sp: 4 + Math.random() * 7, off: Math.random() * 900, a: 0.06 + Math.random() * 0.06 });
+function makeCity(minH, maxH){
+  const arr = []; let x = -20;
+  while (x < 2400) {
+    const w = 22 + Math.random() * 36, h = minH + Math.random() * (maxH - minH), win = [];
+    for (let wy = 10; wy < h - 6; wy += 11) {
+      for (let wx = 5; wx < w - 6; wx += 9) { if (Math.random() < 0.28) win.push(wx, wy); }
+    }
+    arr.push({ x: x, w: w, h: h, win: win });
+    x += w + Math.random() * 6;
+  }
+  return arr;
+}
+const cityFar = makeCity(50, 150), cityNear = makeCity(30, 100);
+let shoot = null, nextShoot = 3;
 
 /* ---------- Game state ---------- */
 let state = "menu";        // menu | play | over
@@ -260,20 +277,90 @@ function text(t, x, y, size, color, align){
   ctx.fillText(t, x, y);
 }
 
+function cloudShape(x, y, s, a){
+  ctx.fillStyle = "rgba(255,255,255," + a.toFixed(3) + ")";
+  const parts4 = [[0, 0, 16], [18, -8, 20], [40, -2, 17], [22, 6, 18]];
+  for (const q of parts4) { ctx.beginPath(); ctx.arc(x + q[0] * s * S, y + q[1] * s * S, q[2] * s * S, 0, 6.2832); ctx.fill(); }
+}
+
+function drawCity(arr, baseY, color, winColor, alpha){
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = color;
+  const ext = Math.max(0, by(0) - baseY) + 1;     // fill down to the ground line only
+  for (const b of arr) {
+    const x0 = b.x * S;
+    if (x0 > cw) break;
+    if (x0 + b.w * S < 0) continue;
+    ctx.fillRect(x0, baseY - b.h * S, b.w * S + 1, b.h * S + ext);
+  }
+  ctx.fillStyle = winColor;
+  for (const b of arr) {
+    const x0 = b.x * S;
+    if (x0 > cw) break;
+    if (x0 + b.w * S < 0) continue;
+    for (let i = 0; i < b.win.length; i += 2)
+      ctx.fillRect(x0 + b.win[i] * S, baseY - b.h * S + b.win[i + 1] * S, 3 * S, 4 * S);
+  }
+  ctx.globalAlpha = 1;
+}
+
 function drawBackdrop(){
-  // stars with parallax (move down slowly as the tower climbs)
+  const lift = Math.min(1, camY / 700);            // 0 at the ground, 1 high up
+
+  // stars with parallax (brighter the higher you climb)
   for (const s of stars) {
     const sy = (s.y * ch + camY * S * s.d * 0.5) % ch;
-    const a = 0.25 + 0.45 * (0.5 + 0.5 * Math.sin(clock * 2 + s.p));
-    ctx.fillStyle = "rgba(255,255,255," + a.toFixed(3) + ")";
+    const a = (0.25 + 0.45 * (0.5 + 0.5 * Math.sin(clock * 2 + s.p))) * (0.8 + 0.5 * lift);
+    ctx.fillStyle = "rgba(255,255,255," + Math.min(1, a).toFixed(3) + ")";
     ctx.beginPath(); ctx.arc(s.x * cw, sy, s.r, 0, 6.2832); ctx.fill();
   }
-  // soft drifting shapes
-  for (const f of floaters) {
-    const fx = ((f.off + clock * f.sp) % (cw + 240)) - 120;
-    const fy = ((f.y * ch + camY * S * 0.15) % ch);
-    ctx.fillStyle = "rgba(255,255,255," + f.a + ")";
-    ctx.fillRect(fx, fy, f.w * S, f.h * S);
+
+  // moon with glow
+  const mx = cw * 0.82, my = ch * 0.13 + camY * S * 0.06;
+  const mg = ctx.createRadialGradient(mx, my, 6 * S, mx, my, 120 * S);
+  mg.addColorStop(0, "rgba(255,246,214,.35)"); mg.addColorStop(1, "rgba(255,246,214,0)");
+  ctx.fillStyle = mg; ctx.beginPath(); ctx.arc(mx, my, 120 * S, 0, 6.2832); ctx.fill();
+  ctx.fillStyle = "rgba(255,246,214,.92)"; ctx.beginPath(); ctx.arc(mx, my, 22 * S, 0, 6.2832); ctx.fill();
+  ctx.fillStyle = "rgba(190,178,145,.4)";
+  ctx.beginPath(); ctx.arc(mx - 7 * S, my - 4 * S, 5 * S, 0, 6.2832); ctx.fill();
+  ctx.beginPath(); ctx.arc(mx + 7 * S, my + 6 * S, 3.5 * S, 0, 6.2832); ctx.fill();
+
+  // soft colored light orbs
+  for (const o of bokeh) {
+    const ox = ((o.x * cw + clock * o.sp) % (cw + 200)) - 100;
+    const oy = (o.y * ch + camY * S * 0.12) % ch;
+    const a = o.a * (0.7 + 0.3 * Math.sin(clock * 0.8 + o.p));
+    ctx.fillStyle = "hsla(" + o.hue + ",70%,65%," + a.toFixed(3) + ")";
+    ctx.beginPath(); ctx.arc(ox, oy, o.r * S, 0, 6.2832); ctx.fill();
+  }
+
+  // drifting clouds
+  for (const c of clouds) {
+    const cx = ((c.off + clock * c.sp) % (cw + 320)) - 160;
+    const cy = (c.y * ch + camY * S * 0.2) % ch;
+    cloudShape(cx, cy, c.s, c.a);
+  }
+
+  // occasional shooting star
+  if (clock > nextShoot) {
+    shoot = { x: cw * (0.25 + Math.random() * 0.7), y: ch * Math.random() * 0.35, t0: clock };
+    nextShoot = clock + 6 + Math.random() * 6;
+  }
+  if (shoot) {
+    const e = (clock - shoot.t0) / 0.7;
+    if (e > 1) shoot = null;
+    else {
+      const sx = shoot.x - e * 180 * S, sy = shoot.y + e * 90 * S;
+      ctx.strokeStyle = "rgba(255,255,255," + (0.85 * (1 - e)).toFixed(3) + ")"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(sx + 55 * S, sy - 27 * S); ctx.stroke();
+    }
+  }
+
+  // city skyline in two layers; sinks away as the tower climbs
+  const fade = 1 - lift * 0.9;
+  if (fade > 0.02) {
+    drawCity(cityFar, ch * 0.78 + camY * S * 0.12, "rgba(12,34,56,.6)", "rgba(255,226,140,.35)", fade);
+    drawCity(cityNear, ch * 0.78 + camY * S * 0.3, "rgba(7,22,38,.8)", "rgba(255,226,140,.6)", fade);
   }
 }
 
