@@ -109,6 +109,7 @@ let state = "menu";        // menu | play | over
 let blocks, cur, dir = 1, speed, camY = 0, score, combo, debris, flash, shake, bgHue;
 let overT = 0, paused = false, clock = 0;
 let parts = [], pops = [], rings = [], scoreScale = 1, landT = 0;
+let slowLeft = 0, banners = [];   // gifts: slow-mo every 10 blocks, wide joker every 20
 
 /* ---------- Juice: sounds and landing effects ---------- */
 const PENTA = [523.25, 587.33, 659.25, 783.99, 880, 1046.5, 1174.66, 1318.5];
@@ -133,10 +134,16 @@ function landFx(perfect){
   }
 }
 
+function giftFx(title, sub, color, notes){
+  banners.push({ t: 0, title, sub, color });
+  notes.forEach((n, i) => setTimeout(() => beep(PENTA[n], 0.2, "triangle", 0.14), i * 90));
+  flash = 1;
+}
+
 function reset(keepCam){
   blocks = [{ x: 0, w: 170, hue: 190 }];
   score = 0; combo = 0; debris = []; flash = 0; shake = 0;
-  parts = []; pops = []; rings = []; landT = 0;
+  parts = []; pops = []; rings = []; landT = 0; slowLeft = 0; banners = [];
   if (!keepCam) camY = 0;
   speed = 80; dir = 1; bgHue = 195;
   spawn();
@@ -174,8 +181,18 @@ function drop(){
   blocks.push({ x: cur.x, w: cur.w, hue: cur.hue });
   score++;
   landFx(combo > 0);
+  if (slowLeft > 0) slowLeft--;
+  if (score % 20 === 0) {                          // joker: the tower gets wider
+    const t = blocks[blocks.length - 1];
+    t.w = Math.min(190, t.w + 40);
+    giftFx("WIDE JOKER!", "+ wider block", "#7dffb0", [0, 4, 7, 9]);
+  } else if (score % 10 === 0) {                   // gift: next 4 blocks move slower
+    slowLeft = 4;
+    giftFx("SLOW-MO!", "next 4 blocks", "#7fe3ff", [7, 5, 3, 0]);
+  }
   // gentle warm-up for the first 5 blocks, then the original ramp
   speed = score < 5 ? 80 + score * 10 : Math.min(120 + score * 5, 330);
+  if (slowLeft > 0) speed *= slowLeft >= 3 ? 0.55 : slowLeft === 2 ? 0.65 : 0.8;   // eases back to normal
   dir = -dir;
   spawn();
 }
@@ -252,6 +269,8 @@ function update(dt){
   parts = parts.filter(p => p.life < p.max);
   for (const r of rings) r.t += dt;
   rings = rings.filter(r => r.t < 0.45);
+  for (const g of banners) g.t += dt;
+  banners = banners.filter(g => g.t < 1.6);
   for (const q of pops) q.t += dt;
   pops = pops.filter(q => q.t < 0.9);
   const targetHue = (190 + blocks.length * 6) % 360;
@@ -275,6 +294,18 @@ function text(t, x, y, size, color, align){
   ctx.fillStyle = color || "#fff"; ctx.textAlign = align || "center";
   ctx.font = "700 " + size + 'px system-ui, -apple-system, "Segoe UI", sans-serif';
   ctx.fillText(t, x, y);
+}
+
+function button(label, cx, cy, w, h, size){
+  const x = cx - w / 2, y = cy - h / 2, r = h / 2;
+  ctx.save();
+  ctx.shadowColor = "rgba(0,0,0,.4)"; ctx.shadowBlur = 14; ctx.shadowOffsetY = 5;
+  ctx.fillStyle = "#ffe45e";
+  ctx.beginPath();
+  ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y); ctx.arc(x + w - r, y + r, r, -Math.PI / 2, Math.PI / 2);
+  ctx.lineTo(x + r, y + h); ctx.arc(x + r, y + r, r, Math.PI / 2, Math.PI * 1.5); ctx.closePath(); ctx.fill();
+  ctx.restore();
+  text(label, cx, cy + size * 0.35, size, "#1b2a4a");
 }
 
 function cloudShape(x, y, s, a){
@@ -407,6 +438,20 @@ function render(){
   if (state === "play") {
     ctx.save(); ctx.translate(cw / 2, 80); ctx.scale(scoreScale, scoreScale);
     text(String(score), 0, 0, 56 * k, "#fff"); ctx.restore();
+    if (slowLeft > 0) text("SLOW-MO x" + slowLeft, cw / 2, 112, 15, "#7fe3ff");
+    else if (score > 0) {                           // hint: how far to the next gift
+      const nx = 10 - (score % 10);
+      if (nx <= 3) text("gift in " + nx, cw / 2, 112, 13, "rgba(255,255,255,.55)");
+    }
+    for (const g of banners) {                      // gift banner
+      const e = g.t / 1.6, pop = e < 0.15 ? 0.6 + e / 0.15 * 0.5 : 1.1 - Math.min(0.1, (e - 0.15));
+      ctx.save(); ctx.globalAlpha = e > 0.75 ? 1 - (e - 0.75) / 0.25 : 1;
+      ctx.translate(cw / 2, ch * 0.3 - e * 20); ctx.scale(pop, pop);
+      ctx.shadowColor = "rgba(0,0,0,.5)"; ctx.shadowBlur = 12;
+      text(g.title, 0, 0, 38 * k, g.color);
+      text(g.sub, 0, 28, 17, "#fff");
+      ctx.restore();
+    }
   }
   if (state === "menu") {
     const bob = Math.sin(clock * 2) * 5;
@@ -416,19 +461,23 @@ function render(){
     text("STACK", cw / 2, ch * 0.2 + 48 * k + bob, 52 * k, "#ffe45e");
     ctx.restore();
     text("Tap to drop the block", cw / 2, ch * 0.2 + 48 * k + 38, 17, "rgba(255,255,255,.85)");
-    const pulse = 1 + Math.sin(clock * 4) * 0.06;
-    ctx.save(); ctx.translate(cw / 2, ch * 0.2 + 48 * k + 92); ctx.scale(pulse, pulse);
-    text("TAP TO START", 0, 0, 24, "#ffe45e"); ctx.restore();
-    if (best) text("Best: " + best, cw / 2, ch * 0.2 + 48 * k + 126, 17, "rgba(255,255,255,.85)");
-    text("Perfect drops make your tower wider", cw / 2, ch - 28, 14, "rgba(255,255,255,.5)");
+    const pulse = 1 + Math.sin(clock * 4) * 0.05;
+    ctx.save(); ctx.translate(cw / 2, ch * 0.2 + 48 * k + 100); ctx.scale(pulse, pulse);
+    button("PLAY", 0, 0, 190, 58, 28); ctx.restore();
+    if (best) text("Best: " + best, cw / 2, ch * 0.2 + 48 * k + 160, 17, "rgba(255,255,255,.85)");
+    text("Perfect drops widen your tower", cw / 2, ch - 46, 14, "rgba(255,255,255,.55)");
+    text("Gifts at every 10 and 20 blocks", cw / 2, ch - 26, 14, "rgba(255,255,255,.55)");
   }
   if (state === "over") {
     ctx.fillStyle = "rgba(0,0,0,.45)"; ctx.fillRect(0, 0, cw, ch);
     text("GAME OVER", cw / 2, ch * 0.32, 38 * k, "#fff");
     text("Score " + score, cw / 2, ch * 0.32 + 48, 28, "#ffe45e");
     text("Best " + best, cw / 2, ch * 0.32 + 82, 20, "rgba(255,255,255,.85)");
-    if (overT > 0.5 && Math.floor(performance.now() / 600) % 2)
-      text("TAP TO PLAY AGAIN", cw / 2, ch * 0.32 + 130, 20, "#fff");
+    if (overT > 0.5) {
+      const pl = 1 + Math.sin(clock * 4) * 0.05;
+      ctx.save(); ctx.translate(cw / 2, ch * 0.32 + 142); ctx.scale(pl, pl);
+      button("PLAY AGAIN", 0, 0, 230, 58, 24); ctx.restore();
+    }
   }
 
   // mute toggle
