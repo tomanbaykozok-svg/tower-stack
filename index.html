@@ -22,8 +22,8 @@ function sdk(fn){ try { return fn(); } catch(e){ console.warn("SDK", e); } }
 
 /* ---------- Setup ---------- */
 const cv = document.getElementById("c"), ctx = cv.getContext("2d");
-let cw = 0, ch = 0, dpr = 1, S = 1;           // css size, device ratio, world scale
-const WORLD_W = 360, BH = 26;                  // logical width, block height
+let cw = 0, ch = 0, dpr = 1, S = 1;
+const WORLD_W = 360, BH = 26;
 
 function resize(){
   // Playables FAQ: set size only when innerHeight is non-zero
@@ -77,21 +77,31 @@ function beep(freq, dur, type, vol){
   } catch(e){}
 }
 
+/* ---------- Background decoration ---------- */
+const stars = [];
+for (let i = 0; i < 80; i++) stars.push({ x: Math.random(), y: Math.random(),
+  r: Math.random() * 1.5 + 0.4, p: Math.random() * 6.28, d: Math.random() * 0.6 + 0.2 });
+const floaters = [];
+for (let i = 0; i < 7; i++) floaters.push({ y: 0.08 + i * 0.12, w: 50 + Math.random() * 70,
+  h: 16 + Math.random() * 14, sp: 6 + Math.random() * 10, off: Math.random() * 600, a: 0.05 + Math.random() * 0.05 });
+
 /* ---------- Game state ---------- */
 let state = "menu";        // menu | play | over
-let blocks, cur, dir, speed, camY, score, combo, debris, flash, shake, bgHue;
-let overT = 0, paused = false;
+let blocks, cur, dir = 1, speed, camY = 0, score, combo, debris, flash, shake, bgHue;
+let overT = 0, paused = false, clock = 0;
 
-function reset(){
+function reset(keepCam){
   blocks = [{ x: 0, w: 170, hue: 190 }];
-  score = 0; combo = 0; debris = []; flash = 0; shake = 0; camY = 0;
+  score = 0; combo = 0; debris = []; flash = 0; shake = 0;
+  if (!keepCam) camY = 0;
   speed = 120; dir = 1; bgHue = 195;
   spawn();
 }
 function spawn(){
   const top = blocks[blocks.length - 1];
   cur = { x: dir > 0 ? -WORLD_W * 0.62 : WORLD_W * 0.62, w: top.w,
-          hue: (190 + blocks.length * 11) % 360 };
+          hue: (190 + blocks.length * 11) % 360,
+          tgt: top.x + (Math.random() - 0.5) * 34 };   // used only by the menu demo
 }
 
 function drop(){
@@ -124,6 +134,25 @@ function drop(){
   spawn();
 }
 
+/* Menu attract mode: a silent demo tower builds itself behind the title */
+function attract(dt){
+  if (!cur) return;
+  cur.x += dir * 140 * dt;
+  const top = blocks[blocks.length - 1];
+  if ((dir > 0 && cur.x >= cur.tgt) || (dir < 0 && cur.x <= cur.tgt)) {
+    const l = Math.max(cur.x - cur.w / 2, top.x - top.w / 2);
+    const r = Math.min(cur.x + cur.w / 2, top.x + top.w / 2);
+    const ov = r - l;
+    if (ov < 75 || blocks.length >= 10) { reset(true); return; }
+    const cutL = (cur.x - cur.w / 2) < (top.x - top.w / 2);
+    const ow = cur.w - ov;
+    if (ow > 1) debris.push({ x: cutL ? (cur.x - cur.w / 2 + ow / 2) : (cur.x + cur.w / 2 - ow / 2),
+      w: ow, y: blocks.length, vy: 0, fall: 0, hue: cur.hue, vx: cutL ? -40 : 40 });
+    blocks.push({ x: (l + r) / 2, w: ov, hue: cur.hue });
+    dir = -dir; spawn();
+  }
+}
+
 function end(){
   state = "over";
   beep(150, 0.4, "sawtooth", 0.1);
@@ -136,7 +165,8 @@ function press(){
   if (paused) return;
   if (state === "menu" || state === "over") {
     if (state === "over" && overT < 0.5) return;   // avoid accidental restart
-    reset(); state = "play"; beep(400, 0.1, "triangle"); return;
+    const c = camY; reset(); camY = c;             // camera eases back down smoothly
+    state = "play"; beep(400, 0.1, "triangle"); return;
   }
   if (state === "play") drop();
 }
@@ -155,12 +185,14 @@ window.addEventListener("keydown", e => {
 
 /* ---------- Update ---------- */
 function update(dt){
+  clock += dt;
   if (state === "play" && cur) {
     cur.x += dir * speed * dt;
     const lim = WORLD_W * 0.62;
     if (cur.x > lim) { cur.x = lim; dir = -1; }
     if (cur.x < -lim) { cur.x = -lim; dir = 1; }
   }
+  if (state === "menu") attract(dt);
   if (state === "over") overT += dt; else overT = 0;
   const targetCam = Math.max(0, (blocks.length - 5) * BH);
   camY += (targetCam - camY) * Math.min(1, dt * 5);
@@ -174,7 +206,7 @@ function update(dt){
 
 /* ---------- Render ---------- */
 function bx(x){ return cw / 2 + x * S; }
-function by(i){ return ch * 0.78 - (i * BH - camY) * S; }   // top edge of block index i-1
+function by(i){ return ch * 0.78 - (i * BH - camY) * S; }
 
 function drawBlock(x, w, i, hue, fall){
   const px = bx(x - w / 2), py = by(i + 1) + (fall || 0) * S, pw = w * S, ph = BH * S;
@@ -189,11 +221,29 @@ function text(t, x, y, size, color, align){
   ctx.fillText(t, x, y);
 }
 
+function drawBackdrop(){
+  // stars with parallax (move down slowly as the tower climbs)
+  for (const s of stars) {
+    const sy = (s.y * ch + camY * S * s.d * 0.5) % ch;
+    const a = 0.25 + 0.45 * (0.5 + 0.5 * Math.sin(clock * 2 + s.p));
+    ctx.fillStyle = "rgba(255,255,255," + a.toFixed(3) + ")";
+    ctx.beginPath(); ctx.arc(s.x * cw, sy, s.r, 0, 6.2832); ctx.fill();
+  }
+  // soft drifting shapes
+  for (const f of floaters) {
+    const fx = ((f.off + clock * f.sp) % (cw + 240)) - 120;
+    const fy = ((f.y * ch + camY * S * 0.15) % ch);
+    ctx.fillStyle = "rgba(255,255,255," + f.a + ")";
+    ctx.fillRect(fx, fy, f.w * S, f.h * S);
+  }
+}
+
 function render(){
   const g = ctx.createLinearGradient(0, 0, 0, ch);
   g.addColorStop(0, "hsl(" + bgHue + ",55%,22%)");
   g.addColorStop(1, "hsl(" + (bgHue + 30) + ",60%,12%)");
   ctx.fillStyle = g; ctx.fillRect(0, 0, cw, ch);
+  drawBackdrop();
 
   ctx.save();
   if (shake > 0) ctx.translate((Math.random() - .5) * shake, (Math.random() - .5) * shake);
@@ -206,7 +256,7 @@ function render(){
     const b = blocks[i]; drawBlock(b.x, b.w, i, b.hue);
   }
   for (const d of debris) drawBlock(d.x, d.w, d.y, d.hue, d.fall);
-  if (cur && state === "play") drawBlock(cur.x, cur.w, blocks.length, cur.hue);
+  if (cur && (state === "play" || state === "menu")) drawBlock(cur.x, cur.w, blocks.length, cur.hue);
 
   if (flash > 0) { ctx.fillStyle = "rgba(255,255,255," + (flash * 0.25) + ")"; ctx.fillRect(0, 0, cw, ch); }
   ctx.restore();
@@ -217,11 +267,18 @@ function render(){
     if (combo >= 2) text("PERFECT x" + combo, cw / 2, 115, 18, "#ffe45e");
   }
   if (state === "menu") {
-    text("TOWER STACK", cw / 2, ch * 0.28, 40 * k, "#fff");
-    text("Tap to drop the block", cw / 2, ch * 0.28 + 38, 18, "rgba(255,255,255,.85)");
-    text("Line it up to build higher", cw / 2, ch * 0.28 + 62, 15, "rgba(255,255,255,.6)");
-    if (Math.floor(performance.now() / 600) % 2) text("TAP TO START", cw / 2, ch * 0.4, 22, "#ffe45e");
-    if (best) text("Best: " + best, cw / 2, ch * 0.4 + 36, 17, "rgba(255,255,255,.8)");
+    const bob = Math.sin(clock * 2) * 5;
+    ctx.save();
+    ctx.shadowColor = "rgba(0,0,0,.45)"; ctx.shadowBlur = 14; ctx.shadowOffsetY = 4;
+    text("TOWER", cw / 2, ch * 0.2 + bob, 52 * k, "#fff");
+    text("STACK", cw / 2, ch * 0.2 + 48 * k + bob, 52 * k, "#ffe45e");
+    ctx.restore();
+    text("Tap to drop the block", cw / 2, ch * 0.2 + 48 * k + 38, 17, "rgba(255,255,255,.85)");
+    const pulse = 1 + Math.sin(clock * 4) * 0.06;
+    ctx.save(); ctx.translate(cw / 2, ch * 0.2 + 48 * k + 92); ctx.scale(pulse, pulse);
+    text("TAP TO START", 0, 0, 24, "#ffe45e"); ctx.restore();
+    if (best) text("Best: " + best, cw / 2, ch * 0.2 + 48 * k + 126, 17, "rgba(255,255,255,.85)");
+    text("Perfect drops make your tower wider", cw / 2, ch - 28, 14, "rgba(255,255,255,.5)");
   }
   if (state === "over") {
     ctx.fillStyle = "rgba(0,0,0,.45)"; ctx.fillRect(0, 0, cw, ch);
