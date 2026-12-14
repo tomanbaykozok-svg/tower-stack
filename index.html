@@ -94,7 +94,7 @@ function reset(keepCam){
   blocks = [{ x: 0, w: 170, hue: 190 }];
   score = 0; combo = 0; debris = []; flash = 0; shake = 0;
   if (!keepCam) camY = 0;
-  speed = 120; dir = 1; bgHue = 195;
+  speed = 80; dir = 1; bgHue = 195;
   spawn();
 }
 function spawn(){
@@ -129,7 +129,8 @@ function drop(){
   }
   blocks.push({ x: cur.x, w: cur.w, hue: cur.hue });
   score++;
-  speed = Math.min(120 + score * 5, 330);
+  // gentle warm-up for the first 5 blocks, then the original ramp
+  speed = score < 5 ? 80 + score * 10 : Math.min(120 + score * 5, 330);
   dir = -dir;
   spawn();
 }
