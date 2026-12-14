@@ -89,10 +89,35 @@ for (let i = 0; i < 7; i++) floaters.push({ y: 0.08 + i * 0.12, w: 50 + Math.ran
 let state = "menu";        // menu | play | over
 let blocks, cur, dir = 1, speed, camY = 0, score, combo, debris, flash, shake, bgHue;
 let overT = 0, paused = false, clock = 0;
+let parts = [], pops = [], rings = [], scoreScale = 1, landT = 0;
+
+/* ---------- Juice: sounds and landing effects ---------- */
+const PENTA = [523.25, 587.33, 659.25, 783.99, 880, 1046.5, 1174.66, 1318.5];
+function note(i){ beep(PENTA[i], 0.24, "triangle", 0.15); }
+function thud(){ beep(150, 0.12, "sine", 0.18); }
+
+function landFx(perfect){
+  const b = blocks[blocks.length - 1];
+  const ty = by(blocks.length);                 // top edge of the block just placed
+  const left = bx(b.x - b.w / 2), right = bx(b.x + b.w / 2);
+  landT = 0.2; scoreScale = 1.45;
+  const n = perfect ? 24 : 8;
+  for (let i = 0; i < n; i++) {
+    parts.push({ x: left + Math.random() * (right - left), y: ty + BH * S * 0.5,
+      vx: (Math.random() - 0.5) * (perfect ? 280 : 120) * S, vy: -(Math.random() * 220 + 60) * S,
+      life: 0, max: 0.5 + Math.random() * 0.4, size: (2 + Math.random() * 3) * S, hue: perfect ? 50 : b.hue });
+  }
+  if (parts.length > 200) parts.splice(0, parts.length - 200);
+  if (perfect) {
+    rings.push({ x: left, y: ty, w: right - left, h: BH * S, t: 0 });
+    pops.push({ x: cw / 2, y: ty - 10, t: 0, str: combo >= 2 ? "PERFECT x" + combo : "PERFECT!" });
+  }
+}
 
 function reset(keepCam){
   blocks = [{ x: 0, w: 170, hue: 190 }];
   score = 0; combo = 0; debris = []; flash = 0; shake = 0;
+  parts = []; pops = []; rings = []; landT = 0;
   if (!keepCam) camY = 0;
   speed = 80; dir = 1; bgHue = 195;
   spawn();
@@ -111,12 +136,12 @@ function drop(){
   const ov = r - l;
   if (ov <= 0) {                       // missed completely
     debris.push({ x: cur.x, w: cur.w, y: blocks.length, vy: 0, fall: 0, hue: cur.hue, vx: 0 });
-    cur = null; end(); return;
+    shake = 10; cur = null; end(); return;
   }
   if (Math.abs(cur.x - top.x) < 5) {   // perfect
     cur.x = top.x; combo++; flash = 1;
     if (combo >= 3) cur.w = Math.min(cur.w + 6, 190);
-    beep(520 + Math.min(combo, 8) * 70, 0.18, "triangle", 0.14);
+    note(Math.min(combo - 1, 7));
   } else {
     combo = 0;
     const cutL = (cur.x - cur.w / 2) < (top.x - top.w / 2);
@@ -124,11 +149,12 @@ function drop(){
     const ox = cutL ? (cur.x - cur.w / 2 + ow / 2) : (cur.x + cur.w / 2 - ow / 2);
     debris.push({ x: ox, w: ow, y: blocks.length, vy: 0, fall: 0, hue: cur.hue, vx: cutL ? -40 : 40 });
     cur.x = (l + r) / 2; cur.w = ov;
-    beep(260, 0.1, "square", 0.07);
+    thud();
     shake = 4;
   }
   blocks.push({ x: cur.x, w: cur.w, hue: cur.hue });
   score++;
+  landFx(combo > 0);
   // gentle warm-up for the first 5 blocks, then the original ramp
   speed = score < 5 ? 80 + score * 10 : Math.min(120 + score * 5, 330);
   dir = -dir;
@@ -201,6 +227,14 @@ function update(dt){
   debris = debris.filter(d => d.fall < 900);
   flash = Math.max(0, flash - dt * 3);
   shake = Math.max(0, shake - dt * 20);
+  landT = Math.max(0, landT - dt);
+  scoreScale += (1 - scoreScale) * Math.min(1, dt * 10);
+  for (const p of parts) { p.life += dt; p.vy += 900 * S * dt; p.x += p.vx * dt; p.y += p.vy * dt; }
+  parts = parts.filter(p => p.life < p.max);
+  for (const r of rings) r.t += dt;
+  rings = rings.filter(r => r.t < 0.45);
+  for (const q of pops) q.t += dt;
+  pops = pops.filter(q => q.t < 0.9);
   const targetHue = (190 + blocks.length * 6) % 360;
   bgHue += (targetHue - bgHue) * dt * 0.5;
 }
@@ -209,8 +243,10 @@ function update(dt){
 function bx(x){ return cw / 2 + x * S; }
 function by(i){ return ch * 0.78 - (i * BH - camY) * S; }
 
-function drawBlock(x, w, i, hue, fall){
-  const px = bx(x - w / 2), py = by(i + 1) + (fall || 0) * S, pw = w * S, ph = BH * S;
+function drawBlock(x, w, i, hue, fall, sq){
+  sq = sq || 0;                                   // landing squash 0..1
+  const pw = w * S * (1 + 0.07 * sq), ph = BH * S * (1 - 0.22 * sq);
+  const px = bx(x) - pw / 2, py = by(i + 1) + (fall || 0) * S + (BH * S - ph);
   ctx.fillStyle = "hsl(" + hue + ",70%,55%)"; ctx.fillRect(px, py, pw, ph);
   ctx.fillStyle = "hsl(" + hue + ",70%,68%)"; ctx.fillRect(px, py, pw, ph * 0.28);
   ctx.fillStyle = "hsl(" + hue + ",70%,40%)"; ctx.fillRect(px, py + ph * 0.88, pw, ph * 0.12);
@@ -254,7 +290,7 @@ function render(){
 
   for (let i = 0; i < blocks.length; i++) {
     if (by(i) < -BH * S || by(i) > ch + BH * S) continue;
-    const b = blocks[i]; drawBlock(b.x, b.w, i, b.hue);
+    const b = blocks[i]; drawBlock(b.x, b.w, i, b.hue, 0, i === blocks.length - 1 ? landT / 0.2 : 0);
   }
   for (const d of debris) drawBlock(d.x, d.w, d.y, d.hue, d.fall);
   if (cur && (state === "play" || state === "menu")) drawBlock(cur.x, cur.w, blocks.length, cur.hue);
@@ -262,10 +298,26 @@ function render(){
   if (flash > 0) { ctx.fillStyle = "rgba(255,255,255," + (flash * 0.25) + ")"; ctx.fillRect(0, 0, cw, ch); }
   ctx.restore();
 
+  for (const r of rings) {                         // PERFECT ripple
+    const e = r.t / 0.45, gr = e * 18 * S;
+    ctx.strokeStyle = "rgba(255,255,255," + (0.8 * (1 - e)).toFixed(3) + ")"; ctx.lineWidth = 3;
+    ctx.strokeRect(r.x - gr, r.y - gr, r.w + gr * 2, r.h + gr * 2);
+  }
+  for (const p of parts) {                         // landing sparks
+    ctx.fillStyle = "hsla(" + p.hue + ",90%,70%," + (1 - p.life / p.max).toFixed(3) + ")";
+    ctx.fillRect(p.x, p.y, p.size, p.size);
+  }
+  for (const q of pops) {                          // floating PERFECT text
+    const e = q.t / 0.9;
+    ctx.globalAlpha = 1 - e * e;
+    text(q.str, q.x, q.y - e * 40, 20, "#ffe45e");
+    ctx.globalAlpha = 1;
+  }
+
   const k = Math.max(S, .8);
   if (state === "play") {
-    text(String(score), cw / 2, 80, 56 * k, "#fff");
-    if (combo >= 2) text("PERFECT x" + combo, cw / 2, 115, 18, "#ffe45e");
+    ctx.save(); ctx.translate(cw / 2, 80); ctx.scale(scoreScale, scoreScale);
+    text(String(score), 0, 0, 56 * k, "#fff"); ctx.restore();
   }
   if (state === "menu") {
     const bob = Math.sin(clock * 2) * 5;
