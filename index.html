@@ -43,7 +43,7 @@ function applySave(raw){
   try { const o = JSON.parse(raw || "{}"); if (o.best > best) best = o.best | 0; } catch(e){}
 }
 function loadBest(){
-  if (YT) {
+  if (YT && YT.IN_PLAYABLES_ENV) {
     const raw = sdk(() => YT.game.loadData());
     if (raw && typeof raw.then === "function") raw.then(applySave).catch(()=>{});
     else applySave(raw);
@@ -53,13 +53,15 @@ function loadBest(){
 }
 function saveBest(){
   const s = JSON.stringify({ best });
-  if (YT) sdk(() => YT.game.saveData(s));
+  if (YT && YT.IN_PLAYABLES_ENV) sdk(() => YT.game.saveData(s));
   else try { localStorage.setItem("tower_stack", s); } catch(e){}
 }
 
 /* ---------- Audio ---------- */
 let actx = null, sdkAudio = true, muted = false;
-if (YT) {
+// Only trust the SDK's audio state inside YouTube itself. Outside it (local file,
+// GitHub Pages) the SDK is a no-op and can report "off", which would silence the game.
+if (YT && YT.IN_PLAYABLES_ENV) {
   sdkAudio = !!sdk(() => YT.system.isAudioEnabled());
   sdk(() => YT.system.onAudioEnabledChange(v => { sdkAudio = !!v; }));
 }
