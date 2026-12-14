@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Tower Stack</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#0d3b4f;touch-action:none;
+    -webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+  canvas{display:block;width:100%;height:100%}
+</style>
+<!-- YouTube Playables SDK: must load before any game code -->
+<script src="https://www.youtube.com/game_api/v1"></script>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+"use strict";
+/* ---------- SDK wrapper (safe when running locally) ---------- */
+const YT = (typeof ytgame !== "undefined") ? ytgame : null;
+function sdk(fn){ try { return fn(); } catch(e){ console.warn("SDK", e); } }
+
+/* ---------- Setup ---------- */
+const cv = document.getElementById("c"), ctx = cv.getContext("2d");
+let cw = 0, ch = 0, dpr = 1, S = 1;           // css size, device ratio, world scale
+const WORLD_W = 360, BH = 26;                  // logical width, block height
+
+function resize(){
+  // Playables FAQ: set size only when innerHeight is non-zero
+  if (!window.innerHeight || !window.innerWidth) return;
+  dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cw = window.innerWidth; ch = window.innerHeight;
+  cv.width = Math.round(cw * dpr); cv.height = Math.round(ch * dpr);
+  S = Math.min(cw / WORLD_W, ch / 640);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener("resize", resize);
+resize();
+
+/* ---------- Save data ---------- */
+let best = 0;
+function applySave(raw){
+  try { const o = JSON.parse(raw || "{}"); if (o.best > best) best = o.best | 0; } catch(e){}
+}
+function loadBest(){
+  if (YT) {
+    const raw = sdk(() => YT.game.loadData());
+    if (raw && typeof raw.then === "function") raw.then(applySave).catch(()=>{});
+    else applySave(raw);
+  } else {
+    try { applySave(localStorage.getItem("tower_stack")); } catch(e){}
+  }
+}
+function saveBest(){
+  const s = JSON.stringify({ best });
+  if (YT) sdk(() => YT.game.saveData(s));
+  else try { localStorage.setItem("tower_stack", s); } catch(e){}
+}
+
+/* ---------- Audio ---------- */
+let actx = null, sdkAudio = true, muted = false;
+if (YT) {
+  sdkAudio = !!sdk(() => YT.system.isAudioEnabled());
+  sdk(() => YT.system.onAudioEnabledChange(v => { sdkAudio = !!v; }));
+}
+function beep(freq, dur, type, vol){
+  if (!sdkAudio || muted) return;
+  try {
+    if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+    if (actx.state === "suspended") actx.resume();
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.type = type || "sine"; o.frequency.value = freq;
+    g.gain.setValueAtTime(vol || 0.12, actx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.0001, actx.currentTime + dur);
+    o.connect(g); g.connect(actx.destination);
+    o.start(); o.stop(actx.currentTime + dur);
+  } catch(e){}
+}
+
+/* ---------- Game state ---------- */
+let state = "menu";        // menu | play | over
+let blocks, cur, dir, speed, camY, score, combo, debris, flash, shake, bgHue;
+let overT = 0, paused = false;
+
+function reset(){
+  blocks = [{ x: 0, w: 170, hue: 190 }];
+  score = 0; combo = 0; debris = []; flash = 0; shake = 0; camY = 0;
+  speed = 120; dir = 1; bgHue = 195;
+  spawn();
+}
+function spawn(){
+  const top = blocks[blocks.length - 1];
+  cur = { x: dir > 0 ? -WORLD_W * 0.62 : WORLD_W * 0.62, w: top.w,
+          hue: (190 + blocks.length * 11) % 360 };
+}
+
+function drop(){
+  const top = blocks[blocks.length - 1];
+  const l = Math.max(cur.x - cur.w / 2, top.x - top.w / 2);
+  const r = Math.min(cur.x + cur.w / 2, top.x + top.w / 2);
+  const ov = r - l;
+  if (ov <= 0) {                       // missed completely
+    debris.push({ x: cur.x, w: cur.w, y: blocks.length, vy: 0, fall: 0, hue: cur.hue, vx: 0 });
+    cur = null; end(); return;
+  }
+  if (Math.abs(cur.x - top.x) < 5) {   // perfect
+    cur.x = top.x; combo++; flash = 1;
+    if (combo >= 3) cur.w = Math.min(cur.w + 6, 190);
+    beep(520 + Math.min(combo, 8) * 70, 0.18, "triangle", 0.14);
+  } else {
+    combo = 0;
+    const cutL = (cur.x - cur.w / 2) < (top.x - top.w / 2);
+    const ow = cur.w - ov;
+    const ox = cutL ? (cur.x - cur.w / 2 + ow / 2) : (cur.x + cur.w / 2 - ow / 2);
+    debris.push({ x: ox, w: ow, y: blocks.length, vy: 0, fall: 0, hue: cur.hue, vx: cutL ? -40 : 40 });
+    cur.x = (l + r) / 2; cur.w = ov;
+    beep(260, 0.1, "square", 0.07);
+    shake = 4;
+  }
+  blocks.push({ x: cur.x, w: cur.w, hue: cur.hue });
+  score++;
+  speed = Math.min(120 + score * 5, 330);
+  dir = -dir;
+  spawn();
+}
+
+function end(){
+  state = "over";
+  beep(150, 0.4, "sawtooth", 0.1);
+  if (score > best) best = score;
+  saveBest();
+  if (YT) sdk(() => YT.engagement.sendScore({ value: score }));
+}
+
+function press(){
+  if (paused) return;
+  if (state === "menu" || state === "over") {
+    if (state === "over" && overT < 0.5) return;   // avoid accidental restart
+    reset(); state = "play"; beep(400, 0.1, "triangle"); return;
+  }
+  if (state === "play") drop();
+}
+
+/* ---------- Input ---------- */
+function muteBox(){ return { x: cw - 44, y: 10, w: 34, h: 34 }; }
+function inMute(px, py){ const b = muteBox(); return px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h; }
+cv.addEventListener("pointerdown", e => {
+  e.preventDefault();
+  if (inMute(e.clientX, e.clientY)) { muted = !muted; return; }
+  press();
+});
+window.addEventListener("keydown", e => {
+  if (e.code === "Space" || e.code === "Enter") { e.preventDefault(); press(); }
+});
+
+/* ---------- Update ---------- */
+function update(dt){
+  if (state === "play" && cur) {
+    cur.x += dir * speed * dt;
+    const lim = WORLD_W * 0.62;
+    if (cur.x > lim) { cur.x = lim; dir = -1; }
+    if (cur.x < -lim) { cur.x = -lim; dir = 1; }
+  }
+  if (state === "over") overT += dt; else overT = 0;
+  const targetCam = Math.max(0, (blocks.length - 5) * BH);
+  camY += (targetCam - camY) * Math.min(1, dt * 5);
+  for (const d of debris) { d.vy += 900 * dt; d.fall += d.vy * dt; d.x += d.vx * dt; }
+  debris = debris.filter(d => d.fall < 900);
+  flash = Math.max(0, flash - dt * 3);
+  shake = Math.max(0, shake - dt * 20);
+  const targetHue = (190 + blocks.length * 6) % 360;
+  bgHue += (targetHue - bgHue) * dt * 0.5;
+}
+
+/* ---------- Render ---------- */
+function bx(x){ return cw / 2 + x * S; }
+function by(i){ return ch * 0.78 - (i * BH - camY) * S; }   // top edge of block index i-1
+
+function drawBlock(x, w, i, hue, fall){
+  const px = bx(x - w / 2), py = by(i + 1) + (fall || 0) * S, pw = w * S, ph = BH * S;
+  ctx.fillStyle = "hsl(" + hue + ",70%,55%)"; ctx.fillRect(px, py, pw, ph);
+  ctx.fillStyle = "hsl(" + hue + ",70%,68%)"; ctx.fillRect(px, py, pw, ph * 0.28);
+  ctx.fillStyle = "hsl(" + hue + ",70%,40%)"; ctx.fillRect(px, py + ph * 0.88, pw, ph * 0.12);
+}
+
+function text(t, x, y, size, color, align){
+  ctx.fillStyle = color || "#fff"; ctx.textAlign = align || "center";
+  ctx.font = "700 " + size + 'px system-ui, -apple-system, "Segoe UI", sans-serif';
+  ctx.fillText(t, x, y);
+}
+
+function render(){
+  const g = ctx.createLinearGradient(0, 0, 0, ch);
+  g.addColorStop(0, "hsl(" + bgHue + ",55%,22%)");
+  g.addColorStop(1, "hsl(" + (bgHue + 30) + ",60%,12%)");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, cw, ch);
+
+  ctx.save();
+  if (shake > 0) ctx.translate((Math.random() - .5) * shake, (Math.random() - .5) * shake);
+
+  ctx.fillStyle = "rgba(255,255,255,.08)";
+  ctx.fillRect(0, by(0), cw, ch);
+
+  for (let i = 0; i < blocks.length; i++) {
+    if (by(i) < -BH * S || by(i) > ch + BH * S) continue;
+    const b = blocks[i]; drawBlock(b.x, b.w, i, b.hue);
+  }
+  for (const d of debris) drawBlock(d.x, d.w, d.y, d.hue, d.fall);
+  if (cur && state === "play") drawBlock(cur.x, cur.w, blocks.length, cur.hue);
+
+  if (flash > 0) { ctx.fillStyle = "rgba(255,255,255," + (flash * 0.25) + ")"; ctx.fillRect(0, 0, cw, ch); }
+  ctx.restore();
+
+  const k = Math.max(S, .8);
+  if (state === "play") {
+    text(String(score), cw / 2, 80, 56 * k, "#fff");
+    if (combo >= 2) text("PERFECT x" + combo, cw / 2, 115, 18, "#ffe45e");
+  }
+  if (state === "menu") {
+    text("TOWER STACK", cw / 2, ch * 0.28, 40 * k, "#fff");
+    text("Tap to drop the block", cw / 2, ch * 0.28 + 38, 18, "rgba(255,255,255,.85)");
+    text("Line it up to build higher", cw / 2, ch * 0.28 + 62, 15, "rgba(255,255,255,.6)");
+    if (Math.floor(performance.now() / 600) % 2) text("TAP TO START", cw / 2, ch * 0.4, 22, "#ffe45e");
+    if (best) text("Best: " + best, cw / 2, ch * 0.4 + 36, 17, "rgba(255,255,255,.8)");
+  }
+  if (state === "over") {
+    ctx.fillStyle = "rgba(0,0,0,.45)"; ctx.fillRect(0, 0, cw, ch);
+    text("GAME OVER", cw / 2, ch * 0.32, 38 * k, "#fff");
+    text("Score " + score, cw / 2, ch * 0.32 + 48, 28, "#ffe45e");
+    text("Best " + best, cw / 2, ch * 0.32 + 82, 20, "rgba(255,255,255,.85)");
+    if (overT > 0.5 && Math.floor(performance.now() / 600) % 2)
+      text("TAP TO PLAY AGAIN", cw / 2, ch * 0.32 + 130, 20, "#fff");
+  }
+
+  // mute toggle
+  const m = muteBox();
+  ctx.fillStyle = "rgba(255,255,255,.15)"; ctx.fillRect(m.x, m.y, m.w, m.h);
+  ctx.strokeStyle = "#fff"; ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(m.x + 9, m.y + 14); ctx.lineTo(m.x + 14, m.y + 14); ctx.lineTo(m.x + 20, m.y + 9);
+  ctx.lineTo(m.x + 20, m.y + 25); ctx.lineTo(m.x + 14, m.y + 20); ctx.lineTo(m.x + 9, m.y + 20);
+  ctx.closePath(); ctx.stroke();
+  if (muted || !sdkAudio) { ctx.beginPath(); ctx.moveTo(m.x + 23, m.y + 11); ctx.lineTo(m.x + 31, m.y + 23); ctx.stroke(); }
+}
+
+/* ---------- Main loop with SDK pause/resume ---------- */
+let last = 0, raf = 0, readyFired = false;
+function frame(t){
+  const dt = Math.min(0.05, (t - last) / 1000 || 0); last = t;
+  update(dt); render();
+  if (!readyFired) {
+    readyFired = true;
+    if (YT) { sdk(() => YT.game.firstFrameReady()); sdk(() => YT.game.gameReady()); }
+  }
+  raf = requestAnimationFrame(frame);
+}
+function onPause(){
+  paused = true; cancelAnimationFrame(raf);
+  if (actx && actx.state === "running") actx.suspend();
+  saveBest();
+}
+function onResume(){
+  if (!paused) return;
+  paused = false; last = performance.now();
+  if (actx && actx.state === "suspended" && sdkAudio && !muted) actx.resume();
+  raf = requestAnimationFrame(frame);
+}
+if (YT) {
+  sdk(() => YT.system.onPause(onPause));
+  sdk(() => YT.system.onResume(onResume));
+}
+
+reset(); state = "menu"; loadBest();
+raf = requestAnimationFrame(frame);
+</script>
+</body>
+</html>
