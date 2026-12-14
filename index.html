@@ -38,9 +38,21 @@ window.addEventListener("resize", resize);
 resize();
 
 /* ---------- Save data ---------- */
-let best = 0;
+let best = 0, skin = 0;
+const SKINS = [
+  { need: 0,  sat: 70, hue: i => (190 + i * 11) % 360 },                 // Classic
+  { need: 15, sat: 82, hue: i => 20 + 25 * (1 + Math.sin(i * 0.3)) },    // Sunset
+  { need: 30, sat: 95, hue: i => (i % 2 ? 305 : 175) },                  // Neon
+  { need: 50, sat: 10, hue: i => 210 }                                   // Mono
+];
 function applySave(raw){
-  try { const o = JSON.parse(raw || "{}"); if (o.best > best) best = o.best | 0; } catch(e){}
+  try {
+    const o = JSON.parse(raw || "{}");
+    if (o.best > best) best = o.best | 0;
+    if (typeof o.skin === "number" && SKINS[o.skin] && best >= SKINS[o.skin].need && o.skin !== skin) {
+      skin = o.skin; if (blocks && state === "menu") reset(true);   // async load inside YouTube
+    }
+  } catch(e){}
 }
 function loadBest(){
   if (YT && YT.IN_PLAYABLES_ENV) {
@@ -52,7 +64,7 @@ function loadBest(){
   }
 }
 function saveBest(){
-  const s = JSON.stringify({ best });
+  const s = JSON.stringify({ best, skin });
   if (YT && YT.IN_PLAYABLES_ENV) sdk(() => YT.game.saveData(s));
   else try { localStorage.setItem("tower_stack", s); } catch(e){}
 }
@@ -109,6 +121,7 @@ let state = "menu";        // menu | play | over
 let blocks, cur, dir = 1, speed, camY = 0, score, combo, debris, flash, shake, bgHue;
 let overT = 0, paused = false, clock = 0;
 let parts = [], pops = [], rings = [], scoreScale = 1, landT = 0;
+let overMsg = "", unlockMsg = "";
 let slowLeft = 0, banners = [];   // gifts: slow-mo every 10 blocks, wide joker every 20
 
 /* ---------- Juice: sounds and landing effects ---------- */
@@ -141,7 +154,7 @@ function giftFx(title, sub, color, notes){
 }
 
 function reset(keepCam){
-  blocks = [{ x: 0, w: 170, hue: 190 }];
+  blocks = [{ x: 0, w: 170, hue: SKINS[skin].hue(0) }];
   score = 0; combo = 0; debris = []; flash = 0; shake = 0;
   parts = []; pops = []; rings = []; landT = 0; slowLeft = 0; banners = [];
   if (!keepCam) camY = 0;
@@ -151,7 +164,7 @@ function reset(keepCam){
 function spawn(){
   const top = blocks[blocks.length - 1];
   cur = { x: dir > 0 ? -WORLD_W * 0.62 : WORLD_W * 0.62, w: top.w,
-          hue: (190 + blocks.length * 11) % 360,
+          hue: SKINS[skin].hue(blocks.length),
           tgt: top.x + (Math.random() - 0.5) * 34 };   // used only by the menu demo
 }
 
@@ -189,6 +202,8 @@ function drop(){
   } else if (score % 10 === 0) {                   // gift: next 4 blocks move slower
     slowLeft = 4;
     giftFx("SLOW-MO!", "next 4 blocks", "#7fe3ff", [7, 5, 3, 0]);
+  } else if (best > 0 && score === best + 1) {     // just passed the old record
+    giftFx("NEW BEST!", "", "#ffe45e", [4, 5, 7, 9]);
   }
   // gentle warm-up for the first 5 blocks, then the original ramp
   speed = score < 5 ? 80 + score * 10 : Math.min(120 + score * 5, 330);
@@ -219,7 +234,12 @@ function attract(dt){
 function end(){
   state = "over";
   beep(150, 0.4, "sawtooth", 0.1);
-  if (score > best) best = score;
+  const oldBest = best, diff = best - score;
+  overMsg = ""; unlockMsg = "";
+  if (score > oldBest) { best = score; overMsg = "NEW BEST!"; }
+  else if (diff <= 3) overMsg = "So close! " + diff + " more to beat your best";
+  else if (diff <= 10) overMsg = diff + " blocks to your best";
+  if (SKINS.some(k => k.need > oldBest && k.need <= best)) unlockMsg = "New skin unlocked!";
   saveBest();
   if (YT) sdk(() => YT.engagement.sendScore({ value: score }));
 }
@@ -236,10 +256,22 @@ function press(){
 
 /* ---------- Input ---------- */
 function muteBox(){ return { x: cw - 44, y: 10, w: 34, h: 34 }; }
+function skinPos(i){ return { x: cw / 2 + (i - (SKINS.length - 1) / 2) * 54, y: ch - 96 }; }
+function skinHit(px, py){
+  for (let i = 0; i < SKINS.length; i++) { const q = skinPos(i); if (Math.hypot(px - q.x, py - q.y) <= 26) return i; }
+  return -1;
+}
 function inMute(px, py){ const b = muteBox(); return px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h; }
 cv.addEventListener("pointerdown", e => {
   e.preventDefault();
   if (inMute(e.clientX, e.clientY)) { muted = !muted; return; }
+  if (state === "menu") {
+    const i = skinHit(e.clientX, e.clientY);
+    if (i >= 0) {
+      if (best >= SKINS[i].need && i !== skin) { skin = i; saveBest(); beep(660, 0.1, "triangle"); reset(true); }
+      return;
+    }
+  }
   press();
 });
 window.addEventListener("keydown", e => {
@@ -285,9 +317,10 @@ function drawBlock(x, w, i, hue, fall, sq){
   sq = sq || 0;                                   // landing squash 0..1
   const pw = w * S * (1 + 0.07 * sq), ph = BH * S * (1 - 0.22 * sq);
   const px = bx(x) - pw / 2, py = by(i + 1) + (fall || 0) * S + (BH * S - ph);
-  ctx.fillStyle = "hsl(" + hue + ",70%,55%)"; ctx.fillRect(px, py, pw, ph);
-  ctx.fillStyle = "hsl(" + hue + ",70%,68%)"; ctx.fillRect(px, py, pw, ph * 0.28);
-  ctx.fillStyle = "hsl(" + hue + ",70%,40%)"; ctx.fillRect(px, py + ph * 0.88, pw, ph * 0.12);
+  const sa = SKINS[skin].sat;
+  ctx.fillStyle = "hsl(" + hue + "," + sa + "%,55%)"; ctx.fillRect(px, py, pw, ph);
+  ctx.fillStyle = "hsl(" + hue + "," + sa + "%,68%)"; ctx.fillRect(px, py, pw, ph * 0.28);
+  ctx.fillStyle = "hsl(" + hue + "," + sa + "%,40%)"; ctx.fillRect(px, py + ph * 0.88, pw, ph * 0.12);
 }
 
 function text(t, x, y, size, color, align){
@@ -387,6 +420,31 @@ function drawBackdrop(){
     }
   }
 
+  // higher up the sky changes: aurora first, then a ringed planet
+  const aur = Math.max(0, Math.min(1, (camY - 300) / 300));
+  if (aur > 0) for (let b = 0; b < 3; b++) {
+    ctx.strokeStyle = "hsla(" + (150 + b * 45) + ",85%,60%," + (0.12 * aur).toFixed(3) + ")";
+    ctx.lineWidth = (34 - b * 6) * S;
+    ctx.beginPath();
+    for (let x = 0; x <= cw + 24; x += 24) {
+      const y = ch * (0.3 + b * 0.09) + Math.sin(x * 0.012 + clock * (0.6 + b * 0.25) + b * 2) * 26 * S;
+      if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+  const pla = Math.max(0, Math.min(1, (camY - 650) / 350));
+  if (pla > 0) {
+    const px = cw * 0.2, py = ch * 0.32 + Math.sin(clock * 0.4) * 4;
+    ctx.globalAlpha = pla * 0.9;
+    ctx.fillStyle = "hsl(" + Math.round((bgHue + 150) % 360) + ",50%,45%)";
+    ctx.beginPath(); ctx.arc(px, py, 34 * S, 0, 6.2832); ctx.fill();
+    ctx.fillStyle = "rgba(255,255,255,.18)";
+    ctx.beginPath(); ctx.arc(px - 9 * S, py - 9 * S, 22 * S, 0, 6.2832); ctx.fill();
+    ctx.strokeStyle = "rgba(255,255,255,.4)"; ctx.lineWidth = 3 * S;
+    ctx.beginPath(); ctx.ellipse(px, py, 58 * S, 14 * S, -0.35, 0, 6.2832); ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+
   // city skyline in two layers; sinks away as the tower climbs
   const fade = 1 - lift * 0.9;
   if (fade > 0.02) {
@@ -443,6 +501,8 @@ function render(){
       const nx = 10 - (score % 10);
       if (nx <= 3) text("gift in " + nx, cw / 2, 112, 13, "rgba(255,255,255,.55)");
     }
+    if (best > 0 && score < best && best - score <= 3)
+      text((best - score) + " to beat your best", cw / 2, 134, 13, "#ffe45e");
     for (const g of banners) {                      // gift banner
       const e = g.t / 1.6, pop = e < 0.15 ? 0.6 + e / 0.15 * 0.5 : 1.1 - Math.min(0.1, (e - 0.15));
       ctx.save(); ctx.globalAlpha = e > 0.75 ? 1 - (e - 0.75) / 0.25 : 1;
@@ -465,6 +525,13 @@ function render(){
     ctx.save(); ctx.translate(cw / 2, ch * 0.2 + 48 * k + 100); ctx.scale(pulse, pulse);
     button("PLAY", 0, 0, 190, 58, 28); ctx.restore();
     if (best) text("Best: " + best, cw / 2, ch * 0.2 + 48 * k + 160, 17, "rgba(255,255,255,.85)");
+    for (let i = 0; i < SKINS.length; i++) {         // skin picker
+      const q = skinPos(i), ok = best >= SKINS[i].need;
+      ctx.fillStyle = ok ? "hsl(" + SKINS[i].hue(1) + "," + SKINS[i].sat + "%,55%)" : "rgba(255,255,255,.12)";
+      ctx.beginPath(); ctx.arc(q.x, q.y, 17, 0, 6.2832); ctx.fill();
+      if (i === skin) { ctx.strokeStyle = "#fff"; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(q.x, q.y, 21, 0, 6.2832); ctx.stroke(); }
+      if (!ok) text(String(SKINS[i].need), q.x, q.y + 5, 13, "rgba(255,255,255,.6)");
+    }
     text("Perfect drops widen your tower", cw / 2, ch - 46, 14, "rgba(255,255,255,.55)");
     text("Gifts at every 10 and 20 blocks", cw / 2, ch - 26, 14, "rgba(255,255,255,.55)");
   }
@@ -473,9 +540,11 @@ function render(){
     text("GAME OVER", cw / 2, ch * 0.32, 38 * k, "#fff");
     text("Score " + score, cw / 2, ch * 0.32 + 48, 28, "#ffe45e");
     text("Best " + best, cw / 2, ch * 0.32 + 82, 20, "rgba(255,255,255,.85)");
+    if (overMsg) text(overMsg, cw / 2, ch * 0.32 + 116, overMsg === "NEW BEST!" ? 24 : 16, overMsg === "NEW BEST!" ? "#ffe45e" : "#fff");
+    if (unlockMsg) text(unlockMsg, cw / 2, ch * 0.32 + 142, 16, "#7dffb0");
     if (overT > 0.5) {
       const pl = 1 + Math.sin(clock * 4) * 0.05;
-      ctx.save(); ctx.translate(cw / 2, ch * 0.32 + 142); ctx.scale(pl, pl);
+      ctx.save(); ctx.translate(cw / 2, ch * 0.32 + 190); ctx.scale(pl, pl);
       button("PLAY AGAIN", 0, 0, 230, 58, 24); ctx.restore();
     }
   }
@@ -518,7 +587,7 @@ if (YT) {
   sdk(() => YT.system.onResume(onResume));
 }
 
-reset(); state = "menu"; loadBest();
+loadBest(); reset(); state = "menu";
 raf = requestAnimationFrame(frame);
 </script>
 </body>
