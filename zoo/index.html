@@ -38,13 +38,14 @@ resize();
 const Y = y => oy + y * S;                 // world y -> screen y
 
 /* ============ Save data ============ */
-let level = 1, album = 0, levelsDone = 0;
+let level = 1, album = 0, levelsDone = 0, scnN = 0;
 function applySave(raw){
   try {
     const o = JSON.parse(raw || "{}");
     if (o.level > level) level = o.level | 0;
     if (o.album) album |= (o.album | 0);
     if (o.done > levelsDone) levelsDone = o.done | 0;
+    if (o.scn > scnN) scnN = o.scn | 0;
   } catch(e){}
 }
 function loadSave(){
@@ -55,7 +56,7 @@ function loadSave(){
   } else { try { applySave(localStorage.getItem("zoo_express")); } catch(e){} }
 }
 function save(){
-  const s = JSON.stringify({ level, album, done: levelsDone });
+  const s = JSON.stringify({ level, album, done: levelsDone, scn: scnN });
   if (YT && YT.IN_PLAYABLES_ENV) sdk(() => YT.game.saveData(s));
   else try { localStorage.setItem("zoo_express", s); } catch(e){}
 }
@@ -373,6 +374,8 @@ function roundBtn(cx, cy, r, icon){
     ctx.beginPath(); ctx.moveTo(cx - 9, cy - 4); ctx.lineTo(cx - 4, cy - 4); ctx.lineTo(cx + 2, cy - 9); ctx.lineTo(cx + 2, cy + 9); ctx.lineTo(cx - 4, cy + 4); ctx.lineTo(cx - 9, cy + 4); ctx.closePath(); ctx.fill();
     if (icon === "sound") { ctx.beginPath(); ctx.arc(cx + 2, cy, 7, -.8, .8); ctx.stroke(); ctx.beginPath(); ctx.arc(cx + 2, cy, 12, -.8, .8); ctx.stroke(); }
     else { ctx.beginPath(); ctx.moveTo(cx + 7, cy - 5); ctx.lineTo(cx + 15, cy + 5); ctx.moveTo(cx + 15, cy - 5); ctx.lineTo(cx + 7, cy + 5); ctx.stroke(); }
+  } else if (icon === "star") {
+    star(cx, cy + 1, 11, 0, "#ffd23f", "#b88a00");
   } else if (icon === "close") {
     ctx.beginPath(); ctx.moveTo(cx - 7, cy - 7); ctx.lineTo(cx + 7, cy + 7); ctx.moveTo(cx + 7, cy - 7); ctx.lineTo(cx - 7, cy + 7); ctx.stroke();
   }
@@ -443,19 +446,23 @@ function drawBackground(){
     ctx.beginPath(); ctx.ellipse(x + wg * .7, y, wg, 4.5 * S, .4, 0, TAU); ctx.fill(); ctx.stroke();
     ctx.fillStyle = "#3b2a4a"; ctx.fillRect(x - S * .8, y - 3.5 * S, 1.6 * S, 7 * S);
   }
+  if (state !== "garden") {
   // road
   ctx.fillStyle = "#c8d0dc"; ctx.fillRect(0, Y(188), cw, 5 * S);
   ctx.fillStyle = "#5b6577"; ctx.fillRect(0, Y(193), cw, 46 * S);
   ctx.fillStyle = "#4a5365"; ctx.fillRect(0, Y(233), cw, 6 * S);
   ctx.fillStyle = "#ffe27a"; for (let x = -((clock * 10) % 44) - Math.ceil(ox / S / 44) * 44; x < cw / S; x += 44) ctx.fillRect(ox + x * S, Y(214), 24 * S, 3 * S);
+  }
 }
 
 /* ============ Game state ============ */
-let state = "menu";             // menu | play | win | album
+let state = "menu";             // menu | play | win | album | garden
 let prevState = "menu";
 let cols = [], buses = [null, null, null], leaving = [], slotT = [0, 0, 0], flights = [], parts = [];
 let total = 0, boarded = 0, wrong = 0, taps = 0, idleT = 0, finishT = 0, ensureT = 0, hintCol = -1, playT = 0;
 let winT = 0, winStars = 3, winSticker = 0, winNew = true, winLevel = 1, albumNew = -1;
+let winScene = 0, winPiece = 0, sceneDone = false, sceneFx = false, albumTab = 0, albumBack = "menu", gardenBack = "menu";
+let zoo = [], apples = [];
 let colW = 80, aR = 28;
 const BUS_X = [66, 180, 294], BUS_Y = 146, FRONT_Y = 308;
 const LEVELS = [[3, 1, 3], [4, 1, 3], [4, 2, 3], [5, 1, 4], [5, 2, 4], [6, 1, 4], [6, 2, 4]];
@@ -572,7 +579,9 @@ function toWin(){
   while ((album & (1 << idx)) && tries < NSTICK) { idx = (idx + 1) % NSTICK; tries++; }
   winNew = !(album & (1 << idx));
   if (winNew) album |= (1 << idx); else idx = Math.floor(Math.random() * NSTICK);
-  winSticker = idx; level++; save();
+  winSticker = idx; level++;
+  winScene = Math.floor(scnN / SCN_PIECES) % NSCN; winPiece = scnN % SCN_PIECES; sceneDone = winPiece === SCN_PIECES - 1; sceneFx = false; scnN++;
+  save();
   albumNew = winNew ? winSticker : -1;
   state = "win"; winT = 0; parts = []; confetti(70); sWin();
   burst(70, 140, 16, ["#ffd23f", "#fff", "#ff5e8a"]); burst(290, 170, 16, ["#5ac8ff", "#fff", "#ffd23f"]); burst(180, 96, 16, ["#b48cff", "#fff", "#7be05a"]);
@@ -583,23 +592,38 @@ function toWin(){
 function pt(e){ return { x: (e.clientX - ox) / S, y: (e.clientY - oy) / S }; }
 const inC = (p, x, y, r) => Math.hypot(p.x - x, p.y - y) <= r;
 const inR = (p, x, y, w, h) => p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h;
+function openAlbum(tab){ albumBack = state; albumTab = tab; state = "album"; sTap(); }
+function openGarden(){ gardenBack = state; buildZoo(); state = "garden"; sTap(); }
+function gardenTap(p){
+  const list = zoo.slice().sort((a, b) => b.y - a.y);
+  for (const a of list) { const r = 21 + (a.y - 270) / 320 * 10; if (Math.hypot(p.x - a.x, p.y - (a.y - r * .1)) < r * 1.2) { VOICE[a.k](); a.hop = 1; hearts(a.x, a.y - r, 3); return; } }
+  if (p.y > 250 && p.y < 610 && apples.length < 4) { apples.push({ x: Math.max(24, Math.min(336, p.x)), y: p.y - 120, ty: p.y, vy: 0, st: "fall", by: null }); tone(500, 700, .05, "sine", .06); }
+}
 cv.addEventListener("pointerdown", e => {
   e.preventDefault(); if (paused) return;
   const p = pt(e);
-  if (inC(p, 330, 30, 26)) { muted = !muted; return; }
+  if (state !== "album" && inC(p, 330, 30, 26)) { muted = !muted; return; }
   if (state === "menu") {
     if (inR(p, 70, 478, 220, 76)) startLevel(level);
-    else if (inR(p, 92, 578, 176, 44)) { prevState = "menu"; state = "album"; sTap(); }
+    else if (inR(p, 37, 578, 150, 44)) openGarden();
+    else if (inR(p, 193, 578, 150, 44)) openAlbum(0);
   } else if (state === "play") {
     if (p.y > 255 && p.y < 630) tapCol(Math.floor((p.x - 20) / colW));
   } else if (state === "win") {
-    if (winT > .9 && inR(p, 70, 452, 220, 76)) startLevel(level);
-    else if (winT > .9 && inC(p, 180, 560, 36)) { prevState = "win"; state = "album"; sTap(); }
+    if (winT > .9 && inR(p, 80, 443, 200, 58)) startLevel(level);
+    else if (winT > .9 && inC(p, 135, 532, 28)) openGarden();
+    else if (winT > .9 && inC(p, 225, 532, 28)) openAlbum(0);
+  } else if (state === "garden") {
+    if (inC(p, 30, 30, 26)) { state = gardenBack; sTap(); return; }
+    if (inC(p, 330, 600, 28)) { openAlbum(0); return; }
+    gardenTap(p);
   } else if (state === "album") {
-    if (inC(p, 30, 30, 26)) { state = prevState; sTap(); return; }
-    for (let j = 0; j < NSTICK; j++) {
-      const cx = 12 + (j % 4) * 86, cy = 104 + Math.floor(j / 4) * 104;
-      if (inR(p, cx, cy, 78, 96) && (album & (1 << j))) { const s = stickerOf(j); VOICE[s.k](); albumHop[j] = 1; hearts(cx + 39, cy + 30, 2); }
+    if (inC(p, 30, 30, 26)) { state = albumBack; sTap(); return; }
+    if (inR(p, 45, 70, 130, 30)) { albumTab = 0; sTap(); return; }
+    if (inR(p, 185, 70, 130, 30)) { albumTab = 1; sTap(); return; }
+    if (albumTab === 0) for (let j = 0; j < NSTICK; j++) {
+      const cx = 12 + (j % 4) * 86, cy = 112 + Math.floor(j / 4) * 100;
+      if (inR(p, cx, cy, 78, 92) && (album & (1 << j))) { const s = stickerOf(j); VOICE[s.k](); albumHop[j] = 1; hearts(cx + 39, cy + 30, 2); }
     }
   }
 });
@@ -612,6 +636,7 @@ window.addEventListener("keydown", e => {
 let paused = false;
 function update(dt){
   clock += dt;
+  if (state === "garden") updateZoo(dt);
   if (state === "play") {
     playT += dt; idleT += dt;
     for (let s = 0; s < 3; s++) {
@@ -643,6 +668,7 @@ function update(dt){
     if (boarded >= total && !flights.length) { finishT += dt; if (finishT > 1.5 && !leaving.length) toWin(); }
   } else if (state === "win") {
     winT += dt;
+    if (sceneDone && !sceneFx && winT > 1.5) { sceneFx = true; confetti(60); burst(180, 236, 20, ["#ffd23f", "#fff", "#ff5e8a"]); ring(180, 240, 120, "#ffd23f"); sWin(); }
     if (winT > .8 && Math.random() < dt * 1.6) { burst(rnd(50, 310), rnd(80, 190), 10, ["#ffd23f", "#fff", "#ff5e8a", "#5ac8ff"]); sparkle(rnd(60, 300), rnd(120, 500), 3, 10, ["#fff", "#ffe14d"]); }
   }
   for (let i = 0; i < albumHop.length; i++) albumHop[i] = Math.max(0, albumHop[i] - dt * 3);
@@ -743,31 +769,103 @@ function drawMenu(){
   pill(180, 516, 210, 68, "#7dea5c", "#2fb83f", pl);
   triIcon(112, 516, 12); label("PLAY", 188, 517, 34, "#fff", "#1f8a2c", 6);
   label("Level " + level, 180, 563, 16, "#fff", "#3b7fb8", 4);
-  pill(180, 600, 176, 40, "#ffd166", "#ff9f1c", 1); roundBtn(122, 600, 15, "paw"); label("MY ZOO  " + albumCount() + "/" + NSTICK, 202, 601, 16, "#fff", "#b4560a", 4);
+  pill(112, 600, 150, 40, "#6cc8ff", "#2c8fe0", 1); roundBtn(76, 600, 15, "paw"); label("ZOO", 136, 601, 18, "#fff", "#1c5fa8", 4);
+  pill(268, 600, 150, 40, "#ffd166", "#ff9f1c", 1); roundBtn(232, 600, 15, "star"); label("ALBUM", 297, 601, 17, "#fff", "#b4560a", 4);
   roundBtn(330, 30, 20, muted || !sdkAudio ? "mute" : "sound");
 }
+/* ============ Scenes: picture reveal ============ */
+const NSCN = 3, SCN_PIECES = 6;
+function sCircle(x, y, r, c){ ctx.fillStyle = c; ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill(); }
+function sEll(x, y, rx, ry, c, rot){ ctx.fillStyle = c; ctx.beginPath(); ctx.ellipse(x, y, rx, ry, rot || 0, 0, TAU); ctx.fill(); }
+function sPoly(pts, c, stroke){ ctx.fillStyle = c; ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.closePath(); ctx.fill(); if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 1.2; ctx.lineJoin = "round"; ctx.stroke(); } }
+function sRect(x, y, w, h, c){ ctx.fillStyle = c; ctx.fillRect(x, y, w, h); }
+function skyG(c1, c2, h){ const g = ctx.createLinearGradient(0, 0, 0, h); g.addColorStop(0, c1); g.addColorStop(1, c2); ctx.fillStyle = g; ctx.fillRect(0, 0, 200, h); }
+function vGrad(y, h, c1, c2){ const g = ctx.createLinearGradient(0, y, 0, y + h); g.addColorStop(0, c1); g.addColorStop(1, c2); ctx.fillStyle = g; ctx.fillRect(0, y, 200, h); }
+function sSun(x, y){ sCircle(x, y, 22, "rgba(255,244,170,.5)"); sCircle(x, y, 14, "#ffe14d"); sCircle(x - 4, y - 4, 6, "#fff3a6"); }
+function pine(x, y, k){
+  sRect(x - 2 * k, y, 4 * k, 8 * k, "#7a4a17");
+  sPoly([[x - 12 * k, y + 2 * k], [x, y - 18 * k], [x + 12 * k, y + 2 * k]], "#3f8f5a");
+  sPoly([[x - 9 * k, y - 8 * k], [x, y - 28 * k], [x + 9 * k, y - 8 * k]], "#4aa36a");
+  sPoly([[x - 4 * k, y - 22 * k], [x, y - 28 * k], [x + 4 * k, y - 22 * k]], "#fff");
+}
+const SC_BASE = [
+  () => { skyG("#7fd4ff", "#e4f8ff", 78); vGrad(72, 48, "#9ae870", "#5cc258"); },
+  () => { skyG("#7fd4ff", "#e4f8ff", 64); vGrad(58, 46, "#3fcfe0", "#1b9ad6"); ctx.fillStyle = "#f7d88a"; ctx.beginPath(); ctx.moveTo(0, 104); ctx.quadraticCurveTo(100, 92, 200, 104); ctx.lineTo(200, 120); ctx.lineTo(0, 120); ctx.fill(); },
+  () => { skyG("#6aa4f0", "#d8ecff", 78); vGrad(74, 46, "#f7fbff", "#d5e5f8"); }
+];
+const SC_PIECE = [
+  [ // farm
+    () => sSun(165, 24),
+    () => { sEll(48, 80, 70, 22, "#79d57c"); sEll(150, 84, 80, 20, "#98df8d"); },
+    () => { sRect(22, 50, 44, 32, "#e8453c"); sPoly([[17, 52], [44, 30], [71, 52]], "#b3302a"); sRect(36, 60, 16, 22, "#fff"); ctx.strokeStyle = "#e8453c"; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(36, 60); ctx.lineTo(52, 82); ctx.moveTo(52, 60); ctx.lineTo(36, 82); ctx.stroke(); sCircle(44, 44, 3.5, "#ffe9a8"); },
+    () => { sRect(126, 54, 8, 28, "#8a5a2b"); sCircle(130, 44, 20, "#4fb85a"); sCircle(121, 50, 12, "#79d57c"); sCircle(140, 38, 9, "#6fcf68"); },
+    () => { for (let x = 4; x < 200; x += 18) sRect(x, 92, 5, 18, "#fff"); sRect(0, 97, 200, 3, "#fff"); sRect(0, 104, 200, 3, "#fff"); [[20, 114, "#ff7eb6"], [60, 116, "#ffd23f"], [110, 115, "#ff9a3c"], [150, 114, "#ff7eb6"], [186, 116, "#ffd23f"]].forEach(q => { sCircle(q[0], q[1], 3, q[2]); sCircle(q[0], q[1], 1.2, "#fff"); }); },
+    () => { drawAnimal(0, 74, 98, 13); drawAnimal(1, 104, 102, 13); drawAnimal(2, 160, 98, 12); }
+  ],
+  [ // beach
+    () => sSun(36, 26),
+    () => { ctx.strokeStyle = "rgba(255,255,255,.85)"; ctx.lineWidth = 1.6; ctx.lineCap = "round"; for (let r = 0; r < 3; r++) for (let x = -6 + r * 12; x < 200; x += 36) { const y = 72 + r * 10; ctx.beginPath(); ctx.moveTo(x, y); ctx.quadraticCurveTo(x + 6, y - 4, x + 12, y); ctx.quadraticCurveTo(x + 18, y + 4, x + 24, y); ctx.stroke(); } },
+    () => { ctx.strokeStyle = "#8a5a2b"; ctx.lineWidth = 5; ctx.lineCap = "round"; ctx.beginPath(); ctx.moveTo(176, 106); ctx.quadraticCurveTo(172, 80, 180, 56); ctx.stroke(); [-.4, .3, -1.2, -1.9, -2.7, .9].forEach(t => sEll(180 + Math.cos(t) * 12, 58 + Math.sin(t) * 9, 14, 5, "#3fa84f", t)); sCircle(179, 62, 2.5, "#7a4a17"); },
+    () => { sPoly([[56, 84], [104, 84], [94, 96], [66, 96]], "#c8453c"); sRect(79, 52, 2.4, 32, "#8a5a2b"); sPoly([[82, 54], [82, 82], [102, 82]], "#fff", "#cfd8e6"); sPoly([[77, 60], [77, 82], [62, 82]], "#ffe14d"); },
+    () => { sRect(139, 84, 2, 22, "#8a5a2b"); ctx.fillStyle = "#ff5e8a"; ctx.beginPath(); ctx.arc(140, 84, 17, Math.PI, 0); ctx.closePath(); ctx.fill(); sPoly([[140, 67], [133, 84], [147, 84]], "#fff"); sCircle(120, 112, 5, "#ffd23f"); sEll(120, 112, 5, 1.8, "#ff5e8a", .5); },
+    () => { drawAnimal(9, 30, 108, 12); drawAnimal(7, 66, 110, 12); drawAnimal(6, 98, 109, 11); }
+  ],
+  [ // snow
+    () => { sCircle(160, 26, 20, "rgba(255,246,207,.25)"); sCircle(160, 26, 13, "#fff6cf"); },
+    () => { sPoly([[-10, 80], [40, 38], [90, 80]], "#b6cff0"); sPoly([[30, 80], [90, 30], [150, 80]], "#a2c0ea"); sPoly([[110, 80], [165, 44], [210, 80]], "#b6cff0"); sPoly([[30, 52], [40, 38], [50, 52]], "#fff"); sPoly([[78, 44], [90, 30], [102, 44]], "#fff"); sPoly([[155, 52], [165, 44], [175, 52]], "#fff"); },
+    () => { ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(44, 98, 28, Math.PI, 0); ctx.closePath(); ctx.fill(); ctx.strokeStyle = "#bcd3f2"; ctx.lineWidth = 1.5; ctx.stroke(); ctx.beginPath(); ctx.moveTo(18, 88); ctx.lineTo(70, 88); ctx.moveTo(24, 78); ctx.lineTo(64, 78); ctx.moveTo(44, 70); ctx.lineTo(44, 78); ctx.moveTo(32, 88); ctx.lineTo(32, 78); ctx.moveTo(56, 88); ctx.lineTo(56, 78); ctx.stroke(); sEll(44, 98, 8, 9, "#7aa6d8"); },
+    () => { pine(140, 88, 1); pine(172, 92, .8); },
+    () => { sCircle(100, 100, 12, "#fff"); sCircle(100, 82, 9, "#fff"); ctx.strokeStyle = "#cfe0f5"; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(100, 100, 12, 0, TAU); ctx.moveTo(109, 82); ctx.arc(100, 82, 9, 0, TAU); ctx.stroke(); sCircle(97, 80, 1.2, "#333"); sCircle(103, 80, 1.2, "#333"); sPoly([[100, 83], [108, 84], [100, 85]], "#ff9a3c"); sRect(92, 89, 16, 3.5, "#e8334a"); for (let i = 0; i < 14; i++) sCircle((i * 37) % 200, (i * 53) % 70 + 2, 1.4, "rgba(255,255,255,.9)"); },
+    () => { drawAnimal(8, 70, 110, 11); drawAnimal(8, 134, 112, 12); drawAnimal(6, 170, 108, 11); }
+  ]
+];
+const SC_POP = [
+  [[165, 24], [100, 80], [44, 60], [130, 50], [100, 100], [110, 100]],
+  [[36, 26], [100, 80], [178, 70], [80, 80], [130, 90], [66, 108]],
+  [[160, 26], [100, 60], [44, 90], [156, 76], [100, 90], [110, 108]]
+];
+// draws scene i with its first n pieces; pop (0..1+) animates the newest piece
+function drawScene(x, y, sc, i, n, pop){
+  ctx.save(); ctx.translate(x, y); ctx.scale(sc, sc); rr(ctx, 0, 0, 200, 120, 10); ctx.clip();
+  SC_BASE[i]();
+  for (let p = 0; p < n; p++) {
+    if (p === n - 1 && pop !== undefined && pop < 1) {
+      if (pop <= 0) continue;
+      const e = eBack(Math.min(1, pop)), c = SC_POP[i][p];
+      ctx.save(); ctx.globalAlpha = Math.min(1, pop * 3); ctx.translate(c[0], c[1]); ctx.scale(e, e); ctx.translate(-c[0], -c[1]); SC_PIECE[i][p](); ctx.restore();
+    } else SC_PIECE[i][p]();
+  }
+  ctx.restore();
+}
+function sceneProgress(i){ return scnN >= NSCN * SCN_PIECES ? SCN_PIECES : Math.max(0, Math.min(SCN_PIECES, scnN - i * SCN_PIECES)); }
+function scenesDone(){ return Math.min(NSCN, Math.floor(scnN / SCN_PIECES)); }
+
 function drawWin(){
   ctx.fillStyle = "rgba(20,40,80,.45)"; ctx.fillRect(-ox / S, -oy / S, cw / S, ch / S);
   const pe = eBack(Math.min(1, winT / .5));
   ctx.save(); ctx.translate(180, 330); ctx.scale(pe, pe); ctx.translate(-180, -330);
   const g = ctx.createLinearGradient(0, 80, 0, 600); g.addColorStop(0, "#ffffff"); g.addColorStop(1, "#dff3ff");
-  ctx.fillStyle = "rgba(0,0,0,.2)"; rr(ctx, 36, 106, 288, 450, 38); ctx.fill();
-  ctx.fillStyle = g; rr(ctx, 36, 96, 288, 450, 38); ctx.fill(); ctx.lineWidth = 5; ctx.strokeStyle = "#7ec8ff"; ctx.stroke();
+  ctx.fillStyle = "rgba(0,0,0,.2)"; rr(ctx, 36, 106, 288, 466, 38); ctx.fill();
+  ctx.fillStyle = g; rr(ctx, 36, 96, 288, 466, 38); ctx.fill(); ctx.lineWidth = 5; ctx.strokeStyle = "#7ec8ff"; ctx.stroke();
   for (let i = 0; i < 3; i++) {
-    const t = Math.max(0, Math.min(1, (winT - .35 - i * .25) / .3)), full = i < winStars, sz = 26 * eBack(t);
-    if (t > 0) star(104 + i * 76, 148 - (i === 1 ? 10 : 0), sz, (i - 1) * .2, full ? "#ffd23f" : "#d7deea", full ? "#c98a00" : "#aab4c6");
+    const t = Math.max(0, Math.min(1, (winT - .35 - i * .25) / .3)), full = i < winStars, sz = 24 * eBack(t);
+    if (t > 0) star(104 + i * 76, 138 - (i === 1 ? 10 : 0), sz, (i - 1) * .2, full ? "#ffd23f" : "#d7deea", full ? "#c98a00" : "#aab4c6");
   }
-  const sx = 180, sy = 288;
-  ctx.save(); ctx.translate(sx, sy); ctx.rotate(winT * .5);
-  for (let i = 0; i < 14; i++) { ctx.rotate(TAU / 14); ctx.fillStyle = i % 2 ? "rgba(255,226,120,.55)" : "rgba(255,226,120,.25)"; ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(-14, -112); ctx.lineTo(14, -112); ctx.closePath(); ctx.fill(); }
-  ctx.restore();
+  // scene card: the new piece pops in
+  const pop = (winT - .9) / .5;
+  ctx.fillStyle = "rgba(0,0,0,.15)"; rr(ctx, 56, 170, 248, 150, 14); ctx.fill();
+  drawScene(56, 166, 1.24, winScene, winPiece + 1, pop);
+  ctx.lineWidth = 4; ctx.strokeStyle = sceneDone && winT > 1.5 ? "#ffd23f" : "#9fd2ff"; rr(ctx, 56, 166, 248, 148.8, 14); ctx.stroke();
+  for (let i = 0; i < SCN_PIECES; i++) { const on = i <= winPiece && (i < winPiece || pop > .3); sCircle(180 + (i - 2.5) * 20, 332, i === winPiece && on ? 6 + Math.sin(clock * 8) * 1.2 : 5, on ? "#ffd23f" : "#d7deea"); }
+  // sticker badge + text
   const s = stickerOf(winSticker), ap = eBack(Math.max(0, Math.min(1, (winT - .7) / .5)));
-  ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(sx, sy, 80 * ap, 0, TAU); ctx.fill(); ctx.lineWidth = 5; ctx.strokeStyle = "#ffd23f"; ctx.stroke();
-  if (ap > 0) { shadow(sx, sy + 62 * ap, 44 * ap, 9 * ap, .18); drawAnimal(s.k, sx, sy + Math.sin(clock * 3) * 3, 56 * ap, { acc: s.acc, blink: (clock % 3) < .12 }); }
-  label(winNew ? "NEW FRIEND!" : "GREAT JOB!", 180, 408, 30, "#ff8a2b", "#fff", 8);
+  ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(100, 390, 44 * ap, 0, TAU); ctx.fill(); ctx.lineWidth = 5; ctx.strokeStyle = "#ffd23f"; ctx.stroke();
+  if (ap > 0) { shadow(100, 390 + 34 * ap, 26 * ap, 5 * ap, .18); drawAnimal(s.k, 100, 390 + Math.sin(clock * 3) * 2, 34 * ap, { acc: s.acc, blink: (clock % 3) < .12 }); }
+  const done = sceneDone && winT > 1.5, l1 = done ? "SCENE" : winNew ? "NEW" : "GREAT", l2 = done ? "COMPLETE!" : winNew ? "FRIEND!" : "JOB!", sz2 = l2.length > 7 ? 21 : 25;
+  label(l1, 224, 376, sz2, "#ff8a2b", "#fff", 7); label(l2, 224, 376 + sz2 + 2, sz2, "#ff8a2b", "#fff", 7);
   ctx.restore();
-  if (winT > .9) { const pl = 1 + Math.sin(clock * 4) * .04; pill(180, 490, 210, 68, "#7dea5c", "#2fb83f", pl); triIcon(116, 490, 12); label("NEXT", 190, 491, 32, "#fff", "#1f8a2c", 6);
-    roundBtn(180, 564, 24, "paw"); }
+  if (winT > .9) { const pl = 1 + Math.sin(clock * 4) * .04; pill(180, 472, 200, 58, "#7dea5c", "#2fb83f", pl); triIcon(122, 472, 11); label("NEXT", 196, 473, 30, "#fff", "#1f8a2c", 6);
+    roundBtn(135, 532, 22, "paw"); roundBtn(225, 532, 22, "star"); }
   drawParts();
 }
 function drawAlbum(){
@@ -775,20 +873,95 @@ function drawAlbum(){
   ctx.fillStyle = g; ctx.fillRect(-ox / S, -oy / S, cw / S, ch / S);
   for (const q of [[30, 90, 0], [330, 96, 1.5], [18, 340, 2.2], [345, 400, .8], [180, 626, 3.1], [60, 628, 4.4], [300, 626, 5.2]]) { const a = Math.max(0, Math.sin(clock * 2 + q[2])); ctx.globalAlpha = a * .9; ctx.fillStyle = "#fff"; spark4(q[0], q[1], 8 * a + 2, clock * .5 + q[2]); }
   ctx.globalAlpha = 1;
-  pill(180, 38, 190, 44, "#ffb347", "#ff8a2b"); label("MY ZOO", 180, 39, 28, "#fff", "#c25c0a", 6);
-  label(albumCount() + " / " + NSTICK, 180, 82, 18, "#7a4cc8");
+  pill(180, 34, 170, 40, "#ffb347", "#ff8a2b"); label("ALBUM", 180, 35, 26, "#fff", "#c25c0a", 6);
   roundBtn(30, 30, 20, "close");
-  for (let j = 0; j < NSTICK; j++) {
-    const cx = 12 + (j % 4) * 86, cy = 104 + Math.floor(j / 4) * 104, have = album & (1 << j), s = stickerOf(j);
-    ctx.fillStyle = "rgba(0,0,0,.12)"; rr(ctx, cx, cy + 4, 78, 96, 18); ctx.fill();
-    ctx.fillStyle = have ? "#fff" : "rgba(255,255,255,.55)"; rr(ctx, cx, cy, 78, 96, 18); ctx.fill();
-    ctx.lineWidth = 3.5; ctx.strokeStyle = have ? SP[s.k].col : "#c9c2e6"; ctx.stroke();
-    if (j === albumNew) { ctx.lineWidth = 4; ctx.strokeStyle = "rgba(255,210,63," + (.5 + .5 * Math.sin(clock * 6)) + ")"; rr(ctx, cx - 3, cy - 3, 84, 102, 20); ctx.stroke(); }
-    const hop = albumHop[j] ? -Math.sin((1 - albumHop[j]) * Math.PI) * 12 : Math.sin(clock * 2 + j) * 1.2;
-    if (have) { shadow(cx + 39, cy + 78, 22, 5, .15); drawAnimal(s.k, cx + 39, cy + 46 + hop, 27, { acc: s.acc, blink: ((clock + j) % 4) < .12 }); }
-    else { drawAnimal(s.k, cx + 39, cy + 46, 27, { acc: s.acc, sil: true, alpha: .55 }); label("?", cx + 39, cy + 48, 28, "#fff", "#8d7fc0", 5); }
+  pill(110, 85, 130, 30, albumTab === 0 ? "#b48cff" : "#ffffff", albumTab === 0 ? "#7a4cc8" : "#e3e8f5", 1);
+  label("STICKERS " + albumCount() + "/" + NSTICK, 110, 86, 13, albumTab === 0 ? "#fff" : "#7a4cc8", albumTab === 0 ? "#4b2a8f" : null, 3);
+  pill(250, 85, 130, 30, albumTab === 1 ? "#b48cff" : "#ffffff", albumTab === 1 ? "#7a4cc8" : "#e3e8f5", 1);
+  label("SCENES " + scenesDone() + "/" + NSCN, 250, 86, 13, albumTab === 1 ? "#fff" : "#7a4cc8", albumTab === 1 ? "#4b2a8f" : null, 3);
+  if (albumTab === 0) {
+    for (let j = 0; j < NSTICK; j++) {
+      const cx = 12 + (j % 4) * 86, cy = 112 + Math.floor(j / 4) * 100, have = album & (1 << j), s = stickerOf(j);
+      ctx.fillStyle = "rgba(0,0,0,.12)"; rr(ctx, cx, cy + 4, 78, 92, 18); ctx.fill();
+      ctx.fillStyle = have ? "#fff" : "rgba(255,255,255,.55)"; rr(ctx, cx, cy, 78, 92, 18); ctx.fill();
+      ctx.lineWidth = 3.5; ctx.strokeStyle = have ? SP[s.k].col : "#c9c2e6"; ctx.stroke();
+      if (j === albumNew) { ctx.lineWidth = 4; ctx.strokeStyle = "rgba(255,210,63," + (.5 + .5 * Math.sin(clock * 6)) + ")"; rr(ctx, cx - 3, cy - 3, 84, 98, 20); ctx.stroke(); }
+      const hop = albumHop[j] ? -Math.sin((1 - albumHop[j]) * Math.PI) * 12 : Math.sin(clock * 2 + j) * 1.2;
+      if (have) { shadow(cx + 39, cy + 74, 22, 5, .15); drawAnimal(s.k, cx + 39, cy + 44 + hop, 27, { acc: s.acc, blink: ((clock + j) % 4) < .12 }); }
+      else { drawAnimal(s.k, cx + 39, cy + 44, 27, { acc: s.acc, sil: true, alpha: .55 }); label("?", cx + 39, cy + 46, 28, "#fff", "#8d7fc0", 5); }
+    }
+  } else {
+    for (let i = 0; i < NSCN; i++) {
+      const y = 122 + i * 168, n = sceneProgress(i);
+      ctx.fillStyle = "rgba(0,0,0,.14)"; rr(ctx, 50, y + 5, 260, 156, 13); ctx.fill();
+      drawScene(50, y, 1.3, i, n);
+      if (n === 0) { ctx.fillStyle = "rgba(120,110,170,.5)"; rr(ctx, 50, y, 260, 156, 13); ctx.fill(); label("?", 180, y + 80, 58, "#fff", "#8d7fc0", 8); }
+      ctx.lineWidth = 4; ctx.strokeStyle = n === SCN_PIECES ? "#ffd23f" : "#fff"; rr(ctx, 50, y, 260, 156, 13); ctx.stroke();
+      for (let p = 0; p < SCN_PIECES; p++) { sCircle(68 + p * 15, y + 15, 5, p < n ? "#ffd23f" : "rgba(255,255,255,.75)"); ctx.strokeStyle = "rgba(0,0,0,.2)"; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(68 + p * 15, y + 15, 5, 0, TAU); ctx.stroke(); }
+    }
   }
   drawParts();
+}
+
+/* ============ My Zoo (garden) ============ */
+function buildZoo(){
+  zoo = [];
+  for (let j = 0; j < NSTICK; j++) if (album & (1 << j)) {
+    const st = stickerOf(j), x = rnd(40, 320), y = rnd(280, 590);
+    zoo.push({ j, k: st.k, acc: st.acc, x, y, tx: x, ty: y, wait: rnd(0, 2), hop: 0, bob: rnd(0, 6), blink: 0, blinkT: rnd(1, 4), mv: 0 });
+  }
+  apples = [];
+}
+function updateZoo(dt){
+  for (const q of apples) if (q.st === "fall") {
+    q.vy += 900 * dt; q.y += q.vy * dt;
+    if (q.y >= q.ty) { q.y = q.ty; if (q.vy > 140) q.vy = -q.vy * .35; else { q.vy = 0; q.st = "ready"; } }
+  }
+  for (const a of zoo) {
+    a.hop = Math.max(0, a.hop - dt * 3); a.blinkT -= dt; if (a.blinkT <= 0) { a.blink = .12; a.blinkT = rnd(2, 5); } if (a.blink > 0) a.blink -= dt;
+    let ap = null, bd = 1e9;
+    for (const q of apples) if (q.st === "ready" && (!q.by || q.by === a)) { const d = Math.hypot(q.x - a.x, q.y - a.y); if (d < bd) { bd = d; ap = q; } }
+    if (ap) { ap.by = a; a.tx = ap.x; a.ty = ap.y; a.wait = 0; }
+    if (ap && bd < 16) {
+      apples = apples.filter(q => q !== ap); a.hop = 1; a.wait = .5; a.mv = 0;
+      hearts(a.x, a.y - 24, 4); sparkle(a.x, a.y - 10, 5, 16, ["#fff", "#ffe14d"]); sPop(Math.floor(rnd(0, 5))); VOICE[a.k]();
+      continue;
+    }
+    if (a.wait > 0) { a.wait -= dt; a.mv = 0; continue; }
+    const dx = a.tx - a.x, dy = a.ty - a.y, d = Math.hypot(dx, dy);
+    if (d > 3) { const v = Math.min(d, (ap ? 80 : 30) * dt); a.x += dx / d * v; a.y += dy / d * v; a.mv = 1; }
+    else { a.mv = 0; if (!ap) { a.wait = rnd(1, 4); a.tx = rnd(36, 324); a.ty = rnd(280, 590); } }
+  }
+}
+function drawFence(){
+  for (let x = -10; x < 380; x += 36) { sRect(x, 226, 9, 40, "#b9803f"); sRect(x, 226, 9, 4, "#e2b074"); }
+  sRect(0, 236, 360, 6, "#d9a35c"); sRect(0, 252, 360, 6, "#d9a35c"); sRect(0, 241, 360, 1.5, "rgba(0,0,0,.18)"); sRect(0, 257, 360, 1.5, "rgba(0,0,0,.18)");
+}
+function drawApple(q){
+  const hgt = Math.max(0, q.ty - q.y);
+  shadow(q.x, q.ty + 7, 8 - Math.min(5, hgt / 20), 2.6, .25);
+  const gr = ctx.createRadialGradient(q.x - 3, q.y - 4, 1, q.x, q.y, 10); gr.addColorStop(0, "#ff8a8a"); gr.addColorStop(1, "#d9262e");
+  ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(q.x, q.y, 8, 0, TAU); ctx.fill(); ctx.strokeStyle = "#a01a20"; ctx.lineWidth = 1.2; ctx.stroke();
+  sEll(q.x + 4, q.y - 9, 4, 2, "#4fb85a", -.5); sRect(q.x - .6, q.y - 10, 1.4, 4, "#7a4a17");
+  sCircle(q.x - 3, q.y - 3, 1.8, "rgba(255,255,255,.7)");
+}
+function drawGarden(){
+  drawFence();
+  const list = zoo.slice().sort((a, b) => a.y - b.y);
+  if (!list.length) for (const q of [[90, 340, 3], [250, 420, 4], [150, 520, 5]]) { drawAnimal(q[2], q[0], q[1] + Math.sin(clock * 2 + q[0]) * 2, 26, { sil: true, alpha: .6 }); label("?", q[0], q[1] + 2, 26, "#fff", "#8d7fc0", 5); }
+  for (const q of apples) drawApple(q);
+  for (const a of list) {
+    const r = 21 + (a.y - 270) / 320 * 10, walk = a.mv ? Math.abs(Math.sin(clock * 9 + a.bob)) * 5 : 0, hop = a.hop ? Math.sin((1 - a.hop) * Math.PI) * 16 : 0, sq = a.mv ? Math.sin(clock * 18 + a.bob) * .04 : Math.sin(clock * 2 + a.bob) * .02;
+    shadow(a.x, a.y + r * .95, r * .85 * (1 - (walk + hop) / 60), r * .2, .22);
+    drawAnimal(a.k, a.x, a.y - walk - hop + Math.sin(clock * 2 + a.bob), r, { acc: a.acc, blink: a.blink > 0, sx: 1 - sq, sy: 1 + sq });
+  }
+  drawParts();
+  pill(180, 34, 170, 40, "#6cc8ff", "#2c8fe0"); label("MY ZOO", 180, 35, 26, "#fff", "#1c5fa8", 6);
+  roundBtn(30, 30, 20, "close"); roundBtn(330, 30, 20, muted || !sdkAudio ? "mute" : "sound");
+  roundBtn(330, 600, 22, "star");
+  // apple basket
+  sRect(14, 592, 44, 4, "rgba(0,0,0,.12)"); rr(ctx, 14, 580, 44, 22, 8); ctx.fillStyle = "#c98a45"; ctx.fill(); ctx.strokeStyle = "#7a4a17"; ctx.lineWidth = 2; ctx.stroke();
+  for (let i = 0; i < 3; i++) sCircle(24 + i * 12, 580, 7, i === 1 ? "#ff5e5e" : "#e8333a");
 }
 function render(){
   drawBackground();
@@ -797,6 +970,7 @@ function render(){
   else if (state === "play") drawPlay();
   else if (state === "win") { drawPlay(); drawWin(); }
   else if (state === "album") drawAlbum();
+  else if (state === "garden") drawGarden();
   ctx.restore();
 }
 
