@@ -4,6 +4,8 @@ A one-tap stacking game: time your taps, keep the tower perfectly aligned and bu
 
 **Play:** https://tomanbaykozok-svg.github.io/tower-stack/
 
+![Tower Stack screenshots](tower-stack-screens.jpg)
+
 ## Tech
 Single-file HTML5 Canvas game (`index.html`). All visuals are drawn in code and all sounds are synthesized with WebAudio, so there are no external assets. Built for YouTube Playables constraints: tiny bundle, fast first frame, touch input, mute toggle, pause/resume and save-data hooks.
 
